@@ -12,10 +12,14 @@ try {
     { command: "collections", description: "Browse collections" },
     { command: "tags", description: "Browse popular tags" },
     { command: "creators", description: "Browse creators" },
+    { command: "premium", description: "Premium packages and status" },
+    { command: "status", description: "Your badge and Premium time" },
+    { command: "terms", description: "Payment terms" },
+    { command: "paysupport", description: "Payment and refund support" },
     { command: "help", description: "Show commands" },
   ]);
   console.log(`Coswaifus Telegram bot @${me.username} listening`);
-  await bot.start({ allowedUpdates: ["message", "callback_query"] });
+  await bot.start({ allowedUpdates: ["message", "callback_query", "pre_checkout_query"] });
 } catch (error) {
   console.error("failed to start:", error?.description ?? error?.message ?? String(error));
   process.exit(1);

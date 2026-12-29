@@ -4,7 +4,14 @@ import assert from "node:assert/strict";
 process.env.TELEGRAM_BOT_TOKEN ??= "123:abc";
 process.env.COSWAIFUS_API_BASE ??= "http://127.0.0.1:5173";
 process.env.COSWAIFUS_PUBLIC_URL ??= "https://example.test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
 process.env.CATALOG_TTL_MS ??= "0";
+const tmpDir = mkdtempSync(join(tmpdir(), "coswaifus-smoke-"));
+process.env.PAYMENTS_DB_PATH = join(tmpDir, "payments.db");
+process.on("exit", () => rmSync(tmpDir, { recursive: true, force: true }));
 
 const { bot, ageVerified, sessions } = await import("../src/app.js");
 
@@ -83,6 +90,18 @@ Api.prototype.answerCallbackQuery = async (callbackQueryId, extra) => {
 Api.prototype.sendPhoto = async (chatId, photo, extra) => {
   calls.push({ kind: "sendPhoto", chatId, photo, extra });
   return { message_id: calls.length };
+};
+Api.prototype.sendInvoice = async (chatId, title, description, payload, currency, prices, other) => {
+  calls.push({ kind: "sendInvoice", chatId, title, description, payload, currency, prices, other });
+  return { message_id: calls.length };
+};
+Api.prototype.answerPreCheckoutQuery = async (id, ok, other) => {
+  calls.push({ kind: "answerPreCheckoutQuery", id, ok, other });
+  return true;
+};
+Api.prototype.refundStarPayment = async (userId, chargeId) => {
+  calls.push({ kind: "refundStarPayment", userId, chargeId });
+  return true;
 };
 
 await bot.init();
