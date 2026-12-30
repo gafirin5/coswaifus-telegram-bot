@@ -631,11 +631,16 @@ export function formatStatus({ status, now = Date.now() } = {}) {
   } else {
     for (const order of purchases.slice(0, 5)) {
       const date = formatDate(order.paidAt ?? order.createdAt);
-      const charge = order.telegramPaymentChargeId
-        ? ` · <code>${escapeHtml(order.telegramPaymentChargeId)}</code>`
-        : "";
+      const crypto = order.method === "crypto";
+      const chargeId = crypto
+        ? order.paymentId ?? order.invoiceId ?? order.payload
+        : order.telegramPaymentChargeId;
+      const charge = chargeId ? ` · <code>${escapeHtml(chargeId)}</code>` : "";
+      const price = crypto
+        ? `crypto${order.priceAmount !== null && order.priceAmount !== undefined ? ` · $${Number(order.priceAmount).toFixed(2)}` : ""}`
+        : `${Number(order.stars)} ⭐`;
       lines.push(
-        `• ${escapeHtml(order.packageId)} — ${Number(order.stars)} ⭐${date ? ` · ${date}` : ""}${charge}`,
+        `• ${escapeHtml(order.packageId)} — ${escapeHtml(price)}${date ? ` · ${date}` : ""}${charge}`,
       );
     }
   }
@@ -643,7 +648,12 @@ export function formatStatus({ status, now = Date.now() } = {}) {
   return lines.join("\n");
 }
 
-export function formatStoreMenu({ packages = [], status, now = Date.now() } = {}) {
+export function formatStoreMenu({
+  packages = [],
+  status,
+  now = Date.now(),
+  crypto = null,
+} = {}) {
   const lines = [
     "⭐ <b>Coswaifus Premium</b>",
     "",
@@ -651,9 +661,19 @@ export function formatStoreMenu({ packages = [], status, now = Date.now() } = {}
     "",
   ];
 
+  const cryptoPrices = crypto?.prices ?? {};
+  const cryptoEnabled = crypto ? Boolean(crypto.enabled) : false;
   for (const pkg of packages) {
     lines.push(`<b>${escapeHtml(pkg.title)}</b> — <b>${Number(pkg.stars)}</b> ⭐`);
     lines.push(escapeHtml(pkg.summary));
+    const usd = cryptoPrices[pkg.id];
+    if (usd !== undefined && usd !== null && Number.isFinite(Number(usd))) {
+      lines.push(
+        cryptoEnabled
+          ? `₿ Crypto via NOWPayments — <b>$${Number(usd).toFixed(2)}</b> USD`
+          : `₿ Crypto via NOWPayments — temporarily unavailable`,
+      );
+    }
     lines.push("");
   }
 
@@ -670,11 +690,44 @@ export function formatStoreMenu({ packages = [], status, now = Date.now() } = {}
   return lines.join("\n");
 }
 
-export function storeKeyboard(packages = []) {
-  const rows = packages.map((pkg) => [[`${pkg.title} · ${pkg.stars} ⭐`, `pay:${pkg.id}`]]);
+export function storeKeyboard(packages = [], { cryptoPrices = null } = {}) {
+  const rows = [];
+  for (const pkg of packages) {
+    rows.push([[`${pkg.title} · ${pkg.stars} ⭐`, `pay:${pkg.id}`]]);
+    const usd = cryptoPrices?.[pkg.id];
+    const label =
+      usd !== undefined && usd !== null && Number.isFinite(Number(usd))
+        ? `Pay with crypto (NOWPayments) · $${Number(usd).toFixed(2)}`
+        : "Pay with crypto (NOWPayments)";
+    rows.push([[label, `paycrypto:${pkg.id}`]]);
+  }
   rows.push([["📜 Terms", "act:terms"], ["🆘 Support", "act:support"]]);
   rows.push([["🏠 Menu", "menu"]]);
   return keyboard(rows);
+}
+
+export function formatCryptoInvoice({
+  order,
+  package: pkg,
+  invoiceUrl,
+  priceAmount,
+  priceCurrency = "usd",
+} = {}) {
+  const usd = Number(priceAmount ?? order?.priceAmount ?? 0);
+  const lines = [
+    "₿ <b>Crypto payment — NOWPayments</b>",
+    "",
+  ];
+  if (pkg) lines.push(`📦 <b>${escapeHtml(pkg.title)}</b>`);
+  else if (order?.packageId) lines.push(`📦 <b>${escapeHtml(order.packageId)}</b>`);
+  lines.push(`💵 <b>$${usd.toFixed(2)}</b> ${escapeHtml(String(priceCurrency).toUpperCase())}`);
+  if (order?.payload) lines.push(`🆔 Order: <code>${escapeHtml(order.payload)}</code>`);
+  lines.push(
+    "",
+    "Tap <b>Pay with crypto ↗</b> to open the hosted NOWPayments page and choose your coin.",
+    "Your perk unlocks automatically once the payment is confirmed. Check <code>/status</code> to refresh.",
+  );
+  return lines.join("\n");
 }
 
 export function formatReceipt({ order, package: pkg, status, now = Date.now(), duplicate = false } = {}) {
@@ -688,9 +741,22 @@ export function formatReceipt({ order, package: pkg, status, now = Date.now(), d
     lines.push(`📦 <b>${escapeHtml(order.packageId)}</b>`);
   }
   if (order) {
-    lines.push(`⭐ <b>${Number(order.stars)}</b> Stars`);
-    if (order.telegramPaymentChargeId) {
-      lines.push(`🆔 <code>${escapeHtml(order.telegramPaymentChargeId)}</code>`);
+    if (order.method === "crypto") {
+      const usd = Number(order.priceAmount ?? 0);
+      lines.push(`💵 <b>$${usd.toFixed(2)}</b> USD via NOWPayments`);
+      if (order.payCurrency) {
+        const paid = order.actuallyPaid !== null && order.actuallyPaid !== undefined
+          ? ` (paid ${Number(order.actuallyPaid)} ${String(order.payCurrency).toUpperCase()})`
+          : "";
+        lines.push(`🪙 ${escapeHtml(String(order.payCurrency).toUpperCase())}${escapeHtml(paid)}`);
+      }
+      const reference = order.paymentId ?? order.invoiceId ?? order.payload;
+      if (reference) lines.push(`🆔 <code>${escapeHtml(reference)}</code>`);
+    } else {
+      lines.push(`⭐ <b>${Number(order.stars)}</b> Stars`);
+      if (order.telegramPaymentChargeId) {
+        lines.push(`🆔 <code>${escapeHtml(order.telegramPaymentChargeId)}</code>`);
+      }
     }
   }
   lines.push("");
@@ -710,13 +776,13 @@ export function formatReceipt({ order, package: pkg, status, now = Date.now(), d
 
 export function formatTerms() {
   return [
-    "📜 <b>Terms — Telegram Stars purchases</b>",
+    "📜 <b>Terms — purchases</b>",
     "",
     "• <b>Digital goods.</b> Supporter badge and Premium time are digital perks delivered inside this bot only. Nothing is shipped, and no website account is linked yet.",
-    "• <b>Payment.</b> Payments are processed by Telegram using Telegram Stars (XTR). The bot never sees your card or wallet details.",
+    "• <b>Payment.</b> Payments are processed by Telegram using Telegram Stars (XTR) or by NOWPayments via a hosted crypto invoice. The bot never sees your card or wallet details.",
     "• <b>Telegram support.</b> Telegram's support team cannot help with purchases made in this bot. Contact the bot owner via <code>/paysupport</code> instead.",
     "• <b>Premium time.</b> Premium packages add their days on top of any time you already have. Supporter is a one-time, permanent badge.",
-    "• <b>Refunds.</b> Request a refund through <code>/paysupport</code>. An approved refund returns the Stars and removes or shortens the matching perk.",
+    "• <b>Refunds.</b> Request a refund through <code>/paysupport</code>. Telegram Stars refunds are issued in the bot; crypto refunds are handled through the NOWPayments dashboard. An approved refund removes or shortens the matching perk.",
     "• <b>Content.</b> The bot is for adults 18+ only. Purchases do not unlock any content outside this bot.",
   ].join("\n");
 }
@@ -735,10 +801,10 @@ export function formatPaySupport({ supportUsername } = {}) {
   }
   lines.push(
     "",
-    "Have your Telegram payment charge id ready — it is shown on your receipt and in <code>/status</code>.",
-    "• Payments are in Telegram Stars and are processed by Telegram.",
+    "Have your Telegram payment charge id or NOWPayments order/payment id ready — it is shown on your receipt and in <code>/status</code>.",
+    "• Telegram Stars payments are processed by Telegram; crypto payments use a hosted NOWPayments invoice.",
     "• Telegram support cannot help with purchases made in this bot.",
-    "• Refunds are handled here through the bot owner.",
+    "• Stars refunds are handled here through the bot owner; crypto refunds are handled in the NOWPayments dashboard.",
   );
   return lines.join("\n");
 }
@@ -764,16 +830,29 @@ export function formatStats(stats) {
     `✅ Paid transactions: <b>${Number(stats?.paidCount ?? 0)}</b>`,
     `⭐ Total Stars: <b>${Number(stats?.totalStars ?? 0)}</b>`,
     `↩️ Refunds: <b>${Number(stats?.refundCount ?? 0)}</b> (${Number(stats?.refundStars ?? 0)} ⭐)`,
-    `⏳ Pending orders: <b>${Number(stats?.pendingCount ?? 0)}</b>`,
+    `⏳ Pending Stars orders: <b>${Number(stats?.pendingCount ?? 0)}</b>`,
   ];
   const entries = Object.entries(stats?.byPackage ?? {});
   if (entries.length) {
-    lines.push("", "<b>Per package</b>");
+    lines.push("", "<b>Per package (Stars)</b>");
     for (const [id, entry] of entries) {
       lines.push(
         `• ${escapeHtml(id)}: ${Number(entry.count ?? 0)} paid · ${Number(entry.stars ?? 0)} ⭐ · ${Number(entry.refundCount ?? 0)} refunded`,
       );
     }
+  }
+  const crypto = stats?.crypto;
+  if (crypto) {
+    lines.push("", "<b>₿ Crypto (NOWPayments)</b>");
+    lines.push(`✅ Paid crypto orders: <b>${Number(crypto.paidCount ?? 0)}</b>`);
+    lines.push(`💵 Crypto volume: <b>$${Number(crypto.totalUsd ?? 0).toFixed(2)}</b> USD`);
+    lines.push(`⏳ Pending crypto orders: <b>${Number(crypto.pendingCount ?? 0)}</b>`);
+    for (const [id, entry] of Object.entries(crypto.byPackage ?? {})) {
+      lines.push(
+        `• ${escapeHtml(id)}: ${Number(entry.count ?? 0)} paid · $${Number(entry.usd ?? 0).toFixed(2)} USD`,
+      );
+    }
+    lines.push("ℹ️ Crypto refunds are handled in the NOWPayments dashboard.");
   }
   return lines.join("\n");
 }

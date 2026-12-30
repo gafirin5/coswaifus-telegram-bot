@@ -16,6 +16,7 @@ import {
   emptyKeyboard,
   formatAgeDeclined,
   formatAgeGate,
+  formatCryptoInvoice,
   formatAdminOnly,
   formatEmptyCatalog,
   formatHelp,
@@ -60,12 +61,18 @@ import {
   processSuccessfulPayment,
   supportUsername,
 } from "./payments.js";
+import {
+  createCryptoInvoice,
+  loadNowPaymentsConfig,
+  reconcilePendingCryptoOrders,
+} from "./nowpayments.js";
 
 const token = process.env.TELEGRAM_BOT_TOKEN;
 const apiBase = (process.env.COSWAIFUS_API_BASE ?? "http://127.0.0.1:5173").replace(/\/+$/, "");
 const publicUrl = (process.env.COSWAIFUS_PUBLIC_URL ?? "").replace(/\/+$/, "");
 const catalogTtlMs = Number(process.env.CATALOG_TTL_MS ?? 60000);
 const pageSize = 5;
+const nowPaymentsConfig = loadNowPaymentsConfig();
 
 function mediaUrl(cover) {
   if (!cover) return "";
@@ -91,8 +98,13 @@ function statusFor(userId, now = Date.now()) {
 
 function storeScreen(userId, now = Date.now()) {
   return {
-    text: formatStoreMenu({ packages: PACKAGE_LIST, status: statusFor(userId, now), now }),
-    reply_markup: storeKeyboard(PACKAGE_LIST),
+    text: formatStoreMenu({
+      packages: PACKAGE_LIST,
+      status: statusFor(userId, now),
+      now,
+      crypto: { enabled: nowPaymentsConfig.enabled, prices: nowPaymentsConfig.prices },
+    }),
+    reply_markup: storeKeyboard(PACKAGE_LIST, { cryptoPrices: nowPaymentsConfig.prices }),
   };
 }
 
@@ -520,7 +532,7 @@ async function handleCallback(ctx) {
     await ctx.answerCallbackQuery();
     await showScreen(ctx, {
       text: formatTerms(),
-      reply_markup: storeKeyboard(PACKAGE_LIST),
+      reply_markup: storeKeyboard(PACKAGE_LIST, { cryptoPrices: nowPaymentsConfig.prices }),
     });
     return;
   }
@@ -532,6 +544,67 @@ async function handleCallback(ctx) {
       text: formatPaySupport({ supportUsername: supportUsername() }),
       reply_markup: mainMenuKeyboard(),
     });
+    return;
+  }
+
+  if (data.startsWith("paycrypto:")) {
+    if (!(await requireAge(ctx, chatId))) return;
+    const packageId = data.slice("paycrypto:".length);
+    const pkg = getPackage(packageId);
+    if (!pkg) {
+      await ctx.answerCallbackQuery("That package is no longer available.");
+      await showScreen(ctx, storeScreen(ctx.from?.id ?? chatId));
+      return;
+    }
+    const userId = ctx.from?.id;
+    if (!userId) {
+      await ctx.answerCallbackQuery("Could not identify your account.");
+      return;
+    }
+    await ctx.answerCallbackQuery(`Creating crypto invoice for ${pkg.title}…`);
+    try {
+      const result = await createCryptoInvoice({
+        ledger,
+        userId,
+        chatId,
+        packageId: pkg.id,
+        config: nowPaymentsConfig,
+        fetchImpl: globalThis.fetch,
+      });
+      if (!result.ok) {
+        if (result.code === "crypto_disabled") {
+          await ctx.reply(result.message, {
+            parse_mode: "HTML",
+            reply_markup: storeKeyboard(PACKAGE_LIST, { cryptoPrices: nowPaymentsConfig.prices }),
+          });
+        } else {
+          await ctx.reply(formatPaymentFailed(result.message), { parse_mode: "HTML" });
+        }
+        return;
+      }
+      const text = formatCryptoInvoice({
+        order: result.order,
+        package: pkg,
+        invoiceUrl: result.invoiceUrl,
+        priceAmount: result.priceAmount,
+        priceCurrency: result.priceCurrency,
+      });
+      await ctx.reply(text, {
+        parse_mode: "HTML",
+        reply_markup: {
+          inline_keyboard: [
+            [{ text: "Pay with crypto ↗", url: result.invoiceUrl }],
+            [
+              { text: "⭐ Premium", callback_data: "act:store" },
+              { text: "🏠 Menu", callback_data: "menu" },
+            ],
+          ],
+        },
+      });
+    } catch (error) {
+      console.error("crypto invoice failed:", safeError(error));
+      await ctx.reply(formatPaymentFailed(failureMessage("invoice_failed")), { parse_mode: "HTML" });
+    }
     return;
   }
 
@@ -780,15 +853,42 @@ bot.command(["status", "mystatus"], (ctx) =>
   runGuarded(ctx, async () => {
     const userId = ctx.from?.id ?? ctx.chat.id;
     const now = Date.now();
+    let reconciled = { checked: 0, updated: [] };
+    try {
+      reconciled = await reconcilePendingCryptoOrders({
+        ledger,
+        userId,
+        config: nowPaymentsConfig,
+        fetchImpl: globalThis.fetch,
+        now,
+      });
+    } catch (error) {
+      console.error("crypto status refresh failed:", safeError(error));
+    }
     await ctx.reply(formatStatus({ status: statusFor(userId, now), now }), {
       parse_mode: "HTML",
       reply_markup: mainMenuKeyboard(),
     });
+    for (const result of reconciled.updated) {
+      const paidAt = Date.now();
+      await ctx.reply(
+        formatReceipt({
+          order: result.order,
+          package: result.package,
+          status: statusFor(userId, paidAt),
+          now: paidAt,
+        }),
+        { parse_mode: "HTML", reply_markup: mainMenuKeyboard() },
+      );
+    }
   }),
 );
 
 bot.command("terms", async (ctx) => {
-  await ctx.reply(formatTerms(), { parse_mode: "HTML", reply_markup: storeKeyboard(PACKAGE_LIST) });
+  await ctx.reply(formatTerms(), {
+    parse_mode: "HTML",
+    reply_markup: storeKeyboard(PACKAGE_LIST, { cryptoPrices: nowPaymentsConfig.prices }),
+  });
 });
 
 bot.command(["paysupport", "support"], async (ctx) => {

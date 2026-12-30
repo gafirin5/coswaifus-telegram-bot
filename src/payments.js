@@ -50,7 +50,10 @@ export function createPayload(packageId, bytes = 12) {
   return `csw_${packageId}_${randomBytes(bytes).toString("hex")}`;
 }
 
-export function createOrder(ledger, { userId, chatId = null, packageId, now = Date.now(), ttlMs = ORDER_TTL_MS }) {
+export function createOrder(
+  ledger,
+  { userId, chatId = null, packageId, method = "stars", now = Date.now(), ttlMs = ORDER_TTL_MS },
+) {
   const pkg = getPackage(packageId);
   if (!pkg) throw new Error(`unknown package: ${packageId}`);
   if (userId === null || userId === undefined) throw new Error("userId is required");
@@ -60,6 +63,7 @@ export function createOrder(ledger, { userId, chatId = null, packageId, now = Da
     packageId: pkg.id,
     stars: pkg.stars,
     payload: createPayload(pkg.id),
+    method,
     ttlMs,
     now,
   });
@@ -107,6 +111,8 @@ export const PAYMENT_FAILURES = Object.freeze({
   internal_error: "Something went wrong while recording your payment. Contact /paysupport with your charge id.",
   not_found: "No paid order matches that Telegram payment charge id.",
   missing_charge_id_input: "Provide a Telegram payment charge id: /refund <charge_id>.",
+  crypto_refund_unsupported:
+    "Crypto orders are refunded from the NOWPayments dashboard. /refund supports Telegram Stars charge ids only.",
   admin_only: "This command is for the bot owner only.",
 });
 
@@ -247,6 +253,17 @@ export function planRefund({ ledger, chargeId }) {
   }
   const order = ledger.getOrderByChargeId(charge);
   if (!order || order.status !== "paid") {
+    const cryptoOrder =
+      ledger.getOrderByPaymentId(charge) ??
+      ledger.getOrderByInvoiceId(charge) ??
+      ledger.getOrderByPayload(charge);
+    if (cryptoOrder && cryptoOrder.method === "crypto") {
+      return {
+        ok: false,
+        code: "crypto_refund_unsupported",
+        message: failureMessage("crypto_refund_unsupported"),
+      };
+    }
     return { ok: false, code: "not_found", message: failureMessage("not_found") };
   }
   const pkg = getPackage(order.packageId);
