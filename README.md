@@ -16,7 +16,7 @@ does not use admin credentials.
 - Work details with stats, tags, website link, related collection and cover preview
 - Friendly fallbacks for empty catalogs, missing results and unavailable API
 - Telegram Stars payments: Supporter badge and stacked Premium time (perks in the bot only)
-- NOWPayments crypto checkout alongside Stars (hosted invoice, IPN webhook, status fallback)
+- NOWPayments crypto checkout alongside Stars: Premium 1 month (30 days) and 2 months (60 days) (hosted invoice, IPN webhook, status fallback)
 
 ## Requirements
 
@@ -43,9 +43,8 @@ NOWPAYMENTS_API_BASE=https://api.nowpayments.io/v1
 NOWPAYMENTS_IPN_URL=
 NOWPAYMENTS_IPN_PORT=5288
 NOWPAYMENTS_IPN_PATH=/nowpayments/ipn
-NOWPAYMENTS_PRICE_SUPPORTER=2.00
 NOWPAYMENTS_PRICE_PREMIUM_30=5.00
-NOWPAYMENTS_PRICE_PREMIUM_90=12.00
+NOWPAYMENTS_PRICE_PREMIUM_60=9.00
 ```
 
 - `TELEGRAM_BOT_TOKEN` — bot token. Keep this file private (`chmod 600 .env`).
@@ -72,9 +71,9 @@ NOWPAYMENTS_PRICE_PREMIUM_90=12.00
   listener (`NOWPAYMENTS_IPN_PORT` / `NOWPAYMENTS_IPN_PATH`).
 - `NOWPAYMENTS_IPN_PORT` — local HTTP listener port for IPN callbacks (default `5288`).
 - `NOWPAYMENTS_IPN_PATH` — local listener path (default `/nowpayments/ipn`).
-- `NOWPAYMENTS_PRICE_SUPPORTER`, `NOWPAYMENTS_PRICE_PREMIUM_30`,
-  `NOWPAYMENTS_PRICE_PREMIUM_90` — USD prices for the crypto option per package. Defaults are
-  `2.00`, `5.00` and `12.00`; change them in `.env` when final prices are confirmed.
+- `NOWPAYMENTS_PRICE_PREMIUM_30`, `NOWPAYMENTS_PRICE_PREMIUM_60` — USD prices for the two
+  crypto Premium packages. Defaults are `$5.00` for 1 month (30 days) and `$9.00` for
+  2 months (60 days); change them in `.env` when final prices are confirmed.
 - Optional `NOWPAYMENTS_SUCCESS_URL` / `NOWPAYMENTS_CANCEL_URL` — redirect targets after the
   hosted invoice. They default to `COSWAIFUS_PUBLIC_URL`, then `https://t.me`.
 
@@ -192,8 +191,16 @@ Check current Telegram, Fragment and exchange requirements before relying on thi
 ## NOWPayments crypto payments
 
 Crypto payments are a second payment method alongside Telegram Stars. Both use the same
-SQLite ledger and entitlement code, so a paid crypto order unlocks exactly the same
-Supporter or Premium entitlement as Stars.
+SQLite ledger and entitlement code, so a paid crypto order unlocks the same Premium
+entitlement as Stars. Crypto checkout offers two Premium packages only:
+
+| Crypto package | Duration | Default USD price | Entitlement |
+| --- | --- | --- | --- |
+| `premium_30` | 1 month (30 days) | `$5.00` (`NOWPAYMENTS_PRICE_PREMIUM_30`) | Same Premium entitlement as Stars `premium_30` |
+| `premium_60` | 2 months (60 days) | `$9.00` (`NOWPAYMENTS_PRICE_PREMIUM_60`) | Same Premium entitlement as Stars `premium_30`/`premium_90` paths |
+
+Crypto does not sell the permanent Supporter badge, and the existing Telegram Stars packages
+(`supporter`, `premium_30`, `premium_90`) stay unchanged.
 
 ### Setup
 
@@ -208,15 +215,18 @@ Supporter or Premium entitlement as Stars.
    reverse proxy) and restart the bot. The callback URL is sent with every invoice as
    `ipn_callback_url`.
 5. Check the USD prices in `NOWPAYMENTS_PRICE_*`. The defaults are placeholders the owner can
-   change without touching code: `supporter=2.00`, `premium_30=5.00`, `premium_90=12.00`.
+   change without touching code: `premium_30=5.00` (1 month / 30 days) and
+   `premium_60=9.00` (2 months / 60 days).
 6. For sandbox testing, set `NOWPAYMENTS_API_BASE=https://api-sandbox.nowpayments.io/v1` and
    use sandbox keys/secrets.
 
 ### How it works
 
-- `/premium` (alias `/store`, menu button ⭐ Premium) keeps the Telegram Stars packages and
-  shows a second button per package:
-  `Pay with crypto (NOWPayments) · $<price>`. Age confirmation (18+) is required first.
+- `/premium` (alias `/store`, menu button ⭐ Premium) keeps the Telegram Stars packages
+  unchanged and adds a Crypto section with the two Premium packages (1 month / 30 days and
+  2 months / 60 days), each with a button such as
+  `Pay with crypto (NOWPayments) · 1 month · $5.00`. Age confirmation (18+) is required
+  first. Crypto orders grant Premium time only (never the Supporter badge).
 - Tapping a crypto button creates a pending `method = 'crypto'` order in SQLite and calls
   `POST {NOWPAYMENTS_API_BASE}/invoice` with `x-api-key` and JSON body containing
   `price_amount`, `price_currency: "usd"`, `order_id`, `order_description`,

@@ -7,7 +7,13 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import { openLedger, DAY_MS } from "../src/ledger.js";
-import { PACKAGES, getPackage, planRefund } from "../src/payments.js";
+import {
+  CRYPTO_PACKAGE_LIST,
+  PACKAGES,
+  getCryptoPackage,
+  getPackage,
+  planRefund,
+} from "../src/payments.js";
 import {
   DEFAULT_USD_PRICES,
   applyNowPaymentsUpdate,
@@ -69,8 +75,8 @@ test("NOWPayments config parses env, defaults and custom prices", () => {
     NOWPAYMENTS_IPN_URL: "https://bot.example.test/ipn",
     NOWPAYMENTS_IPN_PORT: "6001",
     NOWPAYMENTS_IPN_PATH: "hooks/np",
-    NOWPAYMENTS_PRICE_SUPPORTER: "3.50",
-    NOWPAYMENTS_PRICE_PREMIUM_30: "bad",
+    NOWPAYMENTS_PRICE_PREMIUM_30: "6.50",
+    NOWPAYMENTS_PRICE_PREMIUM_60: "bad",
     COSWAIFUS_PUBLIC_URL: "https://coswaifus.example/",
   });
   assert.equal(config.enabled, true);
@@ -80,9 +86,8 @@ test("NOWPayments config parses env, defaults and custom prices", () => {
   assert.equal(config.ipnPort, 6001);
   assert.equal(config.ipnPath, "/hooks/np");
   assert.equal(config.ipnUrl, "https://bot.example.test/ipn");
-  assert.equal(config.prices.supporter, 3.5);
-  assert.equal(config.prices.premium_30, DEFAULT_USD_PRICES.premium_30);
-  assert.equal(config.prices.premium_90, DEFAULT_USD_PRICES.premium_90);
+  assert.equal(config.prices.premium_30, 6.5);
+  assert.equal(config.prices.premium_60, DEFAULT_USD_PRICES.premium_60);
   assert.equal(config.successUrl, "https://coswaifus.example");
   assert.equal(config.cancelUrl, "https://coswaifus.example");
 
@@ -91,9 +96,15 @@ test("NOWPayments config parses env, defaults and custom prices", () => {
   assert.equal(defaults.apiBase, "https://api.nowpayments.io/v1");
   assert.equal(defaults.ipnPort, 5288);
   assert.equal(defaults.ipnPath, "/nowpayments/ipn");
-  assert.deepEqual(defaults.prices, DEFAULT_USD_PRICES);
+  assert.deepEqual(defaults.prices, { premium_30: 5, premium_60: 9 });
   assert.equal(cryptoPrice(defaults, "premium_30"), 5);
+  assert.equal(cryptoPrice(defaults, "premium_60"), 9);
   assert.equal(formatUsd(5), "5.00");
+  assert.equal(getCryptoPackage("premium_30").days, 30);
+  assert.equal(getCryptoPackage("premium_60").days, 60);
+  assert.equal(getCryptoPackage("supporter"), null);
+  assert.equal(getCryptoPackage("premium_90"), null);
+  assert.equal(getPackage("premium_60").days, 60);
 });
 
 test("crypto checkout is disabled gracefully without an API key", async () => {
@@ -131,7 +142,7 @@ test("invoice creation calls NOWPayments and stores a pending crypto order", asy
       userId: 42,
       chatId: 420,
       packageId: "premium_30",
-      config: testConfig({ prices: { supporter: 2, premium_30: 4.25, premium_90: 12 } }),
+      config: testConfig({ prices: { premium_30: 4.25, premium_60: 9 } }),
       now,
       fetchImpl: async (url, init) => {
         requests.push({ url, init });
@@ -180,7 +191,7 @@ test("invoice API failures cancel the pending order with a friendly error", asyn
     const rejected = await createCryptoInvoice({
       ledger,
       userId: 42,
-      packageId: "supporter",
+      packageId: "premium_30",
       config: testConfig(),
       fetchImpl: async () => jsonResponse({ message: "invalid api key" }, { ok: false, status: 401 }),
     });
@@ -194,7 +205,7 @@ test("invoice API failures cancel the pending order with a friendly error", asyn
     const unreachable = await createCryptoInvoice({
       ledger,
       userId: 42,
-      packageId: "premium_90",
+      packageId: "premium_60",
       config: testConfig(),
       fetchImpl: async () => {
         throw new Error("network down");
@@ -294,37 +305,41 @@ test("finished IPN grants premium once and repeats stay idempotent", async () =>
   }
 });
 
-test("confirmed crypto payment grants Supporter and crypto stats stay separate from Stars", async () => {
+test("confirmed 2-month crypto payment grants 60 days Premium and stays out of Stars stats", async () => {
   const { ledger, cleanup } = tempDb();
   try {
     const now = 1_800_000_000_000;
     const created = await createCryptoInvoice({
       ledger,
       userId: 7,
-      packageId: "supporter",
+      packageId: "premium_60",
       config: testConfig(),
       now,
-      fetchImpl: async () => jsonResponse({ id: "inv_sup", invoice_url: "https://pay/inv_sup" }),
+      fetchImpl: async () => jsonResponse({ id: "inv_60", invoice_url: "https://pay/inv_60" }),
     });
+    assert.equal(created.ok, true);
+    assert.equal(created.priceAmount, 9);
     const result = applyNowPaymentsUpdate({
       ledger,
       payload: {
         payment_id: 111,
         payment_status: "confirmed",
-        invoice_id: "inv_sup",
+        invoice_id: "inv_60",
         order_id: created.order.payload,
       },
       now: now + 500,
     });
     assert.equal(result.paid, true);
-    assert.equal(ledger.getEntitlement(7, "supporter").expiresAt, null);
+    assert.equal(ledger.getEntitlement(7, "premium").expiresAt, now + 500 + 60 * DAY_MS);
+    assert.equal(ledger.getEntitlement(7, "supporter"), null);
     const stats = ledger.getStats();
     assert.equal(stats.paidCount, 0);
     assert.equal(stats.totalStars, 0);
     assert.equal(stats.crypto.paidCount, 1);
-    assert.equal(stats.crypto.byPackage.supporter.count, 1);
+    assert.equal(stats.crypto.totalUsd, 9);
+    assert.equal(stats.crypto.byPackage.premium_60.count, 1);
     assert.match(formatStats(stats), /Crypto \(NOWPayments\)/);
-    assert.match(formatStats(stats), /\$2\.00/);
+    assert.match(formatStats(stats), /\$9\.00/);
   } finally {
     cleanup();
   }
@@ -374,7 +389,7 @@ test("failed, expired, partially paid and refunded IPNs do not grant access", as
     assert.equal(expiredResult.order.status, "expired");
     assert.equal(ledger.getEntitlement(55, "premium"), null);
 
-    const failed = await newOrder("supporter", "failed");
+    const failed = await newOrder("premium_60", "failed");
     const failedResult = applyNowPaymentsUpdate({
       ledger,
       payload: { payment_status: "failed", order_id: failed.payload, payment_id: "22" },
@@ -383,7 +398,7 @@ test("failed, expired, partially paid and refunded IPNs do not grant access", as
     assert.equal(failedResult.order.status, "failed");
     assert.equal(ledger.getEntitlement(55, "supporter"), null);
 
-    const refundedPending = await newOrder("premium_90", "refunded-pending");
+    const refundedPending = await newOrder("premium_60", "refunded-pending");
     const refundedResult = applyNowPaymentsUpdate({
       ledger,
       payload: { payment_status: "refunded", order_id: refundedPending.payload },
@@ -467,10 +482,11 @@ test("pending crypto orders reconcile via payment or invoice status endpoint", a
     assert.match(ledger.getOrderByPayload(created.order.payload).payCurrency, /btc/);
     assert.ok(ledger.getEntitlement(88, "premium"));
 
+    const premiumBefore = ledger.getEntitlement(88, "premium").expiresAt;
     const second = await createCryptoInvoice({
       ledger,
       userId: 88,
-      packageId: "supporter",
+      packageId: "premium_60",
       config,
       now,
       fetchImpl: async () =>
@@ -494,12 +510,15 @@ test("pending crypto orders reconcile via payment or invoice status endpoint", a
     });
     assert.equal(paymentResult.handled, true);
     assert.equal(paymentResult.order.status, "paid");
-    assert.ok(ledger.getEntitlement(88, "supporter"));
+    assert.equal(
+      ledger.getEntitlement(88, "premium").expiresAt,
+      premiumBefore + 60 * DAY_MS,
+    );
 
     const third = await createCryptoInvoice({
       ledger,
       userId: 88,
-      packageId: "premium_90",
+      packageId: "premium_60",
       config,
       now,
       fetchImpl: async () =>
@@ -684,18 +703,33 @@ test("existing Stars ledger databases migrate without losing rows", () => {
   }
 });
 
-test("store UI exposes crypto options and refunds keep crypto Stars-only", () => {
+test("store UI exposes the two crypto Premium packages and refunds keep crypto Stars-only", () => {
   const packages = Object.values(PACKAGES);
-  const crypto = { enabled: true, prices: { supporter: 2, premium_30: 5, premium_90: 12 } };
+  const crypto = {
+    enabled: true,
+    packages: CRYPTO_PACKAGE_LIST,
+    prices: { premium_30: 5, premium_60: 9 },
+  };
   const menu = formatStoreMenu({ packages, status: { purchases: [] }, crypto });
+  assert.match(menu, /Telegram Stars/);
   assert.match(menu, /Crypto via NOWPayments/);
+  assert.match(menu, /Premium 1 month \(30 days\)/);
+  assert.match(menu, /Premium 2 months \(60 days\)/);
   assert.match(menu, /\$5\.00/);
-  const keyboard = storeKeyboard(packages, { cryptoPrices: crypto.prices });
+  assert.match(menu, /\$9\.00/);
+  const keyboard = storeKeyboard(packages, {
+    cryptoPackages: CRYPTO_PACKAGE_LIST,
+    cryptoPrices: crypto.prices,
+  });
   const buttons = keyboard.inline_keyboard.flat();
   for (const id of ["supporter", "premium_30", "premium_90"]) {
     assert.ok(buttons.some((button) => button.callback_data === `pay:${id}`));
+  }
+  for (const id of ["premium_30", "premium_60"]) {
     assert.ok(buttons.some((button) => button.callback_data === `paycrypto:${id}`));
   }
+  assert.equal(buttons.some((button) => button.callback_data === "paycrypto:supporter"), false);
+  assert.equal(buttons.some((button) => button.callback_data === "paycrypto:premium_90"), false);
   assert.ok(buttons.some((button) => /Pay with crypto \(NOWPayments\)/.test(button.text)));
 
   const { ledger, cleanup } = tempDb();

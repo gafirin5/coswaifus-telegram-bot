@@ -663,16 +663,25 @@ export function formatStoreMenu({
 
   const cryptoPrices = crypto?.prices ?? {};
   const cryptoEnabled = crypto ? Boolean(crypto.enabled) : false;
+  const cryptoPackages = Array.isArray(crypto?.packages) ? crypto.packages : [];
+  lines.push("⭐ <b>Telegram Stars</b>");
   for (const pkg of packages) {
     lines.push(`<b>${escapeHtml(pkg.title)}</b> — <b>${Number(pkg.stars)}</b> ⭐`);
     lines.push(escapeHtml(pkg.summary));
-    const usd = cryptoPrices[pkg.id];
-    if (usd !== undefined && usd !== null && Number.isFinite(Number(usd))) {
-      lines.push(
-        cryptoEnabled
-          ? `₿ Crypto via NOWPayments — <b>$${Number(usd).toFixed(2)}</b> USD`
-          : `₿ Crypto via NOWPayments — temporarily unavailable`,
-      );
+    lines.push("");
+  }
+
+  if (cryptoPackages.length) {
+    lines.push("₿ <b>Crypto via NOWPayments</b>");
+    if (!cryptoEnabled) lines.push("Crypto checkout is temporarily unavailable.");
+    for (const pkg of cryptoPackages) {
+      const usd = cryptoPrices[pkg.id];
+      const price =
+        usd !== undefined && usd !== null && Number.isFinite(Number(usd))
+          ? ` — <b>$${Number(usd).toFixed(2)}</b> USD`
+          : "";
+      lines.push(`<b>${escapeHtml(pkg.title)}</b>${price}`);
+      lines.push(escapeHtml(pkg.summary));
     }
     lines.push("");
   }
@@ -690,16 +699,22 @@ export function formatStoreMenu({
   return lines.join("\n");
 }
 
-export function storeKeyboard(packages = [], { cryptoPrices = null } = {}) {
+export function storeKeyboard(
+  packages = [],
+  { cryptoPackages = [], cryptoPrices = null } = {},
+) {
   const rows = [];
   for (const pkg of packages) {
     rows.push([[`${pkg.title} · ${pkg.stars} ⭐`, `pay:${pkg.id}`]]);
+  }
+  for (const pkg of cryptoPackages) {
     const usd = cryptoPrices?.[pkg.id];
-    const label =
-      usd !== undefined && usd !== null && Number.isFinite(Number(usd))
-        ? `Pay with crypto (NOWPayments) · $${Number(usd).toFixed(2)}`
-        : "Pay with crypto (NOWPayments)";
-    rows.push([[label, `paycrypto:${pkg.id}`]]);
+    const parts = ["Pay with crypto (NOWPayments)"];
+    if (pkg.cryptoLabel) parts.push(pkg.cryptoLabel);
+    if (usd !== undefined && usd !== null && Number.isFinite(Number(usd))) {
+      parts.push(`$${Number(usd).toFixed(2)}`);
+    }
+    rows.push([[parts.join(" · "), `paycrypto:${pkg.id}`]]);
   }
   rows.push([["📜 Terms", "act:terms"], ["🆘 Support", "act:support"]]);
   rows.push([["🏠 Menu", "menu"]]);

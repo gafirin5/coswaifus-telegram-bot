@@ -42,8 +42,40 @@ export const PACKAGES = Object.freeze({
 
 export const PACKAGE_LIST = Object.freeze(Object.values(PACKAGES));
 
+export const CRYPTO_PACKAGES = Object.freeze({
+  premium_30: Object.freeze({
+    id: "premium_30",
+    tier: "premium",
+    emoji: "💎",
+    name: "Premium 1 month (30 days)",
+    title: "💎 Premium 1 month (30 days)",
+    cryptoLabel: "1 month",
+    days: 30,
+    summary: "30 days of Premium · stacks with remaining time",
+    invoiceText: "💎 Premium for 30 days: badge, active time and /status perks in this bot.",
+  }),
+  premium_60: Object.freeze({
+    id: "premium_60",
+    tier: "premium",
+    emoji: "💎",
+    name: "Premium 2 months (60 days)",
+    title: "💎 Premium 2 months (60 days)",
+    cryptoLabel: "2 months",
+    days: 60,
+    summary: "60 days of Premium · stacks with remaining time",
+    invoiceText: "💎 Premium for 60 days: badge, active time and /status perks in this bot.",
+  }),
+});
+
+export const CRYPTO_PACKAGE_LIST = Object.freeze(Object.values(CRYPTO_PACKAGES));
+
 export function getPackage(id) {
-  return PACKAGES[String(id ?? "")] ?? null;
+  const key = String(id ?? "");
+  return PACKAGES[key] ?? CRYPTO_PACKAGES[key] ?? null;
+}
+
+export function getCryptoPackage(id) {
+  return CRYPTO_PACKAGES[String(id ?? "")] ?? null;
 }
 
 export function createPayload(packageId, bytes = 12) {
@@ -52,7 +84,15 @@ export function createPayload(packageId, bytes = 12) {
 
 export function createOrder(
   ledger,
-  { userId, chatId = null, packageId, method = "stars", now = Date.now(), ttlMs = ORDER_TTL_MS },
+  {
+    userId,
+    chatId = null,
+    packageId,
+    method = "stars",
+    stars = null,
+    now = Date.now(),
+    ttlMs = ORDER_TTL_MS,
+  },
 ) {
   const pkg = getPackage(packageId);
   if (!pkg) throw new Error(`unknown package: ${packageId}`);
@@ -61,7 +101,7 @@ export function createOrder(
     userId,
     chatId,
     packageId: pkg.id,
-    stars: pkg.stars,
+    stars: stars === null || stars === undefined ? pkg.stars ?? 0 : Number(stars),
     payload: createPayload(pkg.id),
     method,
     ttlMs,

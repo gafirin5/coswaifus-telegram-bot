@@ -14,9 +14,8 @@ process.env.NOWPAYMENTS_API_KEY = "flow-test-api-key";
 process.env.NOWPAYMENTS_IPN_SECRET = "flow-test-ipn-secret";
 process.env.NOWPAYMENTS_API_BASE = "https://np.example.test/v1";
 process.env.NOWPAYMENTS_IPN_URL = "https://bot.example.test/nowpayments/ipn";
-process.env.NOWPAYMENTS_PRICE_SUPPORTER = "2.00";
 process.env.NOWPAYMENTS_PRICE_PREMIUM_30 = "5.00";
-process.env.NOWPAYMENTS_PRICE_PREMIUM_90 = "12.00";
+process.env.NOWPAYMENTS_PRICE_PREMIUM_60 = "9.00";
 
 const tmpDir = mkdtempSync(join(tmpdir(), "coswaifus-np-flow-"));
 process.env.PAYMENTS_DB_PATH = join(tmpDir, "payments.db");
@@ -125,7 +124,7 @@ function mockFetch(nowPaymentsHandler) {
   };
 }
 
-test("premium store keeps Stars and adds crypto options with USD prices", async () => {
+test("premium store keeps Stars packages and adds the two crypto Premium packages", async () => {
   ageVerified.clear();
   sessions.clear();
   mockFetch(async (url) => {
@@ -136,13 +135,21 @@ test("premium store keeps Stars and adds crypto options with USD prices", async 
 
   let result = await run(command("/premium"));
   assert.match(result[0].text, /Coswaifus Premium/);
+  assert.match(result[0].text, /Telegram Stars/);
   assert.match(result[0].text, /Crypto via NOWPayments/);
+  assert.match(result[0].text, /Premium 1 month \(30 days\)/);
+  assert.match(result[0].text, /Premium 2 months \(60 days\)/);
   assert.match(result[0].text, /\$5\.00/);
+  assert.match(result[0].text, /\$9\.00/);
   let buttons = result[0].extra.reply_markup.inline_keyboard.flat();
   for (const id of ["supporter", "premium_30", "premium_90"]) {
     assert.ok(buttons.some((button) => button.callback_data === `pay:${id}`));
+  }
+  for (const id of ["premium_30", "premium_60"]) {
     assert.ok(buttons.some((button) => button.callback_data === `paycrypto:${id}`));
   }
+  assert.equal(buttons.some((button) => button.callback_data === "paycrypto:supporter"), false);
+  assert.equal(buttons.some((button) => button.callback_data === "paycrypto:premium_90"), false);
   assert.ok(buttons.some((button) => /Pay with crypto \(NOWPayments\)/.test(button.text)));
 
   const alias = await run(command("/store"));
@@ -151,6 +158,11 @@ test("premium store keeps Stars and adds crypto options with USD prices", async 
     alias[0].extra.reply_markup.inline_keyboard
       .flat()
       .some((button) => button.callback_data === "paycrypto:premium_30"),
+  );
+  assert.ok(
+    alias[0].extra.reply_markup.inline_keyboard
+      .flat()
+      .some((button) => button.callback_data === "paycrypto:premium_60"),
   );
 });
 
@@ -267,11 +279,14 @@ test("/status reconciles a pending crypto order when the IPN was missed", async 
     throw new Error(`unexpected url ${url}`);
   });
 
-  await run(callback("paycrypto:supporter", USER2));
+  await run(callback("paycrypto:premium_60", USER2));
   const [pending] = ledger.listPendingCryptoOrdersByUser(USER2);
   assert.ok(pending);
+  assert.equal(pending.packageId, "premium_60");
+  assert.equal(pending.priceAmount, 9);
   requests.length = 0;
 
+  const statusStartedAt = Date.now();
   const status = await run(command("/status", USER2));
   assert.ok(requests.some((entry) => entry.url.endsWith("/invoice/inv_flow_2")));
   assert.equal(
@@ -280,7 +295,10 @@ test("/status reconciles a pending crypto order when the IPN was missed", async 
   );
   assert.equal(ledger.getOrderByPayload(pending.payload).status, "paid");
   assert.equal(ledger.getOrderByPayload(pending.payload).paymentId, "9090");
-  assert.equal(ledger.getEntitlement(USER2, "supporter").expiresAt, null);
-  assert.match(status[0].text, /Supporter/);
+  assert.equal(ledger.getEntitlement(USER2, "supporter"), null);
+  const premium = ledger.getEntitlement(USER2, "premium");
+  assert.ok(premium);
+  assert.ok(premium.expiresAt >= statusStartedAt + 60 * 24 * 60 * 60 * 1000 - 1000);
+  assert.match(status[0].text, /Premium/);
   assert.ok(status.some((call) => call.kind === "sendMessage" && /Payment received/.test(call.text)));
 });

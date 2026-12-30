@@ -76,7 +76,7 @@ test("crypto checkout shows a friendly message when NOWPayments is not configure
   };
 
   calls.length = 0;
-  await bot.handleUpdate(callback("paycrypto:supporter"));
+  await bot.handleUpdate(callback("paycrypto:premium_30"));
   const reply = calls.find((call) => call.kind === "sendMessage");
   assert.ok(reply);
   assert.match(reply.text, /Crypto payments are not available right now/);

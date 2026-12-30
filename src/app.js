@@ -49,6 +49,7 @@ import {
 } from "./format.js";
 import { openLedger } from "./ledger.js";
 import {
+  CRYPTO_PACKAGE_LIST,
   PACKAGE_LIST,
   applyRefund,
   createOrder,
@@ -102,9 +103,16 @@ function storeScreen(userId, now = Date.now()) {
       packages: PACKAGE_LIST,
       status: statusFor(userId, now),
       now,
-      crypto: { enabled: nowPaymentsConfig.enabled, prices: nowPaymentsConfig.prices },
+      crypto: {
+        enabled: nowPaymentsConfig.enabled,
+        prices: nowPaymentsConfig.prices,
+        packages: CRYPTO_PACKAGE_LIST,
+      },
     }),
-    reply_markup: storeKeyboard(PACKAGE_LIST, { cryptoPrices: nowPaymentsConfig.prices }),
+    reply_markup: storeKeyboard(PACKAGE_LIST, {
+      cryptoPackages: CRYPTO_PACKAGE_LIST,
+      cryptoPrices: nowPaymentsConfig.prices,
+    }),
   };
 }
 
@@ -532,7 +540,10 @@ async function handleCallback(ctx) {
     await ctx.answerCallbackQuery();
     await showScreen(ctx, {
       text: formatTerms(),
-      reply_markup: storeKeyboard(PACKAGE_LIST, { cryptoPrices: nowPaymentsConfig.prices }),
+      reply_markup: storeKeyboard(PACKAGE_LIST, {
+        cryptoPackages: CRYPTO_PACKAGE_LIST,
+        cryptoPrices: nowPaymentsConfig.prices,
+      }),
     });
     return;
   }
@@ -575,7 +586,10 @@ async function handleCallback(ctx) {
         if (result.code === "crypto_disabled") {
           await ctx.reply(result.message, {
             parse_mode: "HTML",
-            reply_markup: storeKeyboard(PACKAGE_LIST, { cryptoPrices: nowPaymentsConfig.prices }),
+            reply_markup: storeKeyboard(PACKAGE_LIST, {
+              cryptoPackages: CRYPTO_PACKAGE_LIST,
+              cryptoPrices: nowPaymentsConfig.prices,
+            }),
           });
         } else {
           await ctx.reply(formatPaymentFailed(result.message), { parse_mode: "HTML" });
@@ -887,7 +901,10 @@ bot.command(["status", "mystatus"], (ctx) =>
 bot.command("terms", async (ctx) => {
   await ctx.reply(formatTerms(), {
     parse_mode: "HTML",
-    reply_markup: storeKeyboard(PACKAGE_LIST, { cryptoPrices: nowPaymentsConfig.prices }),
+    reply_markup: storeKeyboard(PACKAGE_LIST, {
+      cryptoPackages: CRYPTO_PACKAGE_LIST,
+      cryptoPrices: nowPaymentsConfig.prices,
+    }),
   });
 });
 

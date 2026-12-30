@@ -4,6 +4,7 @@ import {
   DAY_MS,
   applyPurchase,
   createOrder,
+  getCryptoPackage,
   getPackage,
   invoiceDescription,
   refundEffect,
@@ -15,9 +16,8 @@ export const DEFAULT_IPN_PATH = "/nowpayments/ipn";
 export const CRYPTO_ORDER_TTL_MS = 7 * DAY_MS;
 
 export const DEFAULT_USD_PRICES = Object.freeze({
-  supporter: 2,
   premium_30: 5,
-  premium_90: 12,
+  premium_60: 9,
 });
 
 export const CRYPTO_FAILURES = Object.freeze({
@@ -337,7 +337,7 @@ export async function createCryptoInvoice({
   fetchImpl = globalThis.fetch,
   now = Date.now(),
 }) {
-  const pkg = getPackage(packageId);
+  const pkg = getCryptoPackage(packageId);
   if (!pkg) {
     return { ok: false, code: "package_missing", message: CRYPTO_FAILURES.package_missing };
   }
@@ -357,6 +357,7 @@ export async function createCryptoInvoice({
     chatId,
     packageId: pkg.id,
     method: "crypto",
+    stars: 0,
     ttlMs: CRYPTO_ORDER_TTL_MS,
     now,
   });
