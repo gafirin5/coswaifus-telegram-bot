@@ -131,7 +131,7 @@ export function mainMenuKeyboard() {
     [["💎 Popular", "act:popular"], ["🎲 Random", "act:random"]],
     [["📚 Collections", "act:collections"], ["🏷 Tags", "act:tags"]],
     [["👤 Creators", "act:creators"], ["🔍 Search", "act:search"]],
-    [["ℹ️ Help", "act:help"]],
+    [["⭐ Premium", "act:store"], ["ℹ️ Help", "act:help"]],
   ]);
 }
 
@@ -227,7 +227,7 @@ export function formatMenu(catalog, publicUrl) {
     "Pick your adventure 👇",
     "🔥 Trending · 🆕 Latest · 💎 Popular",
     "📚 Collections · 🏷 Tags · 👤 Creators",
-    "🎲 Random · 🔍 Search",
+    "🎲 Random · 🔍 Search · ⭐ Premium",
   ].join("\n");
 }
 
@@ -265,13 +265,18 @@ export function formatHelp(publicUrl) {
     "🎲 <code>/random</code> — a random pick",
     "📚 <code>/collections</code> · 🏷 <code>/tags</code> · 👤 <code>/creators</code>",
     "",
+    "<b>⭐ Premium</b>",
+    "<code>/premium</code> — packages and current status (alias <code>/store</code>)",
+    "<code>/status</code> — your badge and Premium time",
+    "<code>/terms</code> · <code>/paysupport</code> — payment terms and refund help",
+    "",
     "<b>🎛 Buttons</b>",
     "Tap any result to open it, <b>Preview</b> for a cover image, <b>Back</b> to return to your list, or follow a tag, creator or collection.",
     "",
     "<b>ℹ️ Good to know</b>",
     "• Works open on the Coswaifus website.",
     "• If the site is only reachable on your private network, links may not open from outside it.",
-    "• This bot is read-only: browse and enjoy, nothing is changed.",
+    "• This bot is read-only for the archive: browsing never changes it. Purchases only unlock bot perks.",
   ].join("\n");
 }
 
@@ -588,5 +593,202 @@ export function formatPreviewCaption({ catalog, work }) {
     meta.push(`🖼 ${work.photos.length} photo${work.photos.length === 1 ? "" : "s"}`);
   }
   if (meta.length) lines.push(meta.join(" · "));
+  return lines.join("\n");
+}
+
+function premiumRemaining(expiresAt, now = Date.now()) {
+  if (expiresAt === null || expiresAt === undefined) return "";
+  const ms = Number(expiresAt) - now;
+  if (!Number.isFinite(ms) || ms <= 0) return "expired";
+  const days = Math.ceil(ms / (24 * 60 * 60 * 1000));
+  return `${days} day${days === 1 ? "" : "s"} left`;
+}
+
+export function formatStatus({ status, now = Date.now() } = {}) {
+  const lines = ["👤 <b>Your status</b>", ""];
+
+  const supporter = status?.supporter;
+  if (supporter && (supporter.active || supporter.permanent)) {
+    lines.push("☕ <b>Supporter</b> — permanent badge unlocked");
+  } else {
+    lines.push("☕ Supporter — not active yet");
+  }
+
+  const premium = status?.premium;
+  if (premium?.active && premium.expiresAt && premium.expiresAt > now) {
+    const until = formatDate(premium.expiresAt);
+    lines.push(`💎 <b>Premium</b> — active until ${until} (${premiumRemaining(premium.expiresAt, now)})`);
+  } else if (premium?.expiresAt) {
+    lines.push(`💎 Premium — expired on ${formatDate(premium.expiresAt)}`);
+  } else {
+    lines.push("💎 Premium — not active");
+  }
+
+  const purchases = Array.isArray(status?.purchases) ? status.purchases : [];
+  lines.push("", "<b>🧾 Recent purchases</b>");
+  if (!purchases.length) {
+    lines.push("No purchases yet. Tap ⭐ Premium to see packages.");
+  } else {
+    for (const order of purchases.slice(0, 5)) {
+      const date = formatDate(order.paidAt ?? order.createdAt);
+      const charge = order.telegramPaymentChargeId
+        ? ` · <code>${escapeHtml(order.telegramPaymentChargeId)}</code>`
+        : "";
+      lines.push(
+        `• ${escapeHtml(order.packageId)} — ${Number(order.stars)} ⭐${date ? ` · ${date}` : ""}${charge}`,
+      );
+    }
+  }
+
+  return lines.join("\n");
+}
+
+export function formatStoreMenu({ packages = [], status, now = Date.now() } = {}) {
+  const lines = [
+    "⭐ <b>Coswaifus Premium</b>",
+    "",
+    "Support the bot and unlock a badge plus Premium time. Perks are inside this bot only.",
+    "",
+  ];
+
+  for (const pkg of packages) {
+    lines.push(`<b>${escapeHtml(pkg.title)}</b> — <b>${Number(pkg.stars)}</b> ⭐`);
+    lines.push(escapeHtml(pkg.summary));
+    lines.push("");
+  }
+
+  if (status) {
+    lines.push(formatStatus({ status, now }));
+    lines.push("");
+  }
+
+  lines.push(
+    "Digital goods, delivered in this bot. By paying you agree to <code>/terms</code>.",
+    "Need help or a refund? Use <code>/paysupport</code>.",
+  );
+
+  return lines.join("\n");
+}
+
+export function storeKeyboard(packages = []) {
+  const rows = packages.map((pkg) => [[`${pkg.title} · ${pkg.stars} ⭐`, `pay:${pkg.id}`]]);
+  rows.push([["📜 Terms", "act:terms"], ["🆘 Support", "act:support"]]);
+  rows.push([["🏠 Menu", "menu"]]);
+  return keyboard(rows);
+}
+
+export function formatReceipt({ order, package: pkg, status, now = Date.now(), duplicate = false } = {}) {
+  const lines = [
+    duplicate ? "🧾 <b>Payment already recorded</b>" : "🧾 <b>Payment received — thank you!</b>",
+    "",
+  ];
+  if (pkg) {
+    lines.push(`📦 <b>${escapeHtml(pkg.title)}</b>`);
+  } else if (order?.packageId) {
+    lines.push(`📦 <b>${escapeHtml(order.packageId)}</b>`);
+  }
+  if (order) {
+    lines.push(`⭐ <b>${Number(order.stars)}</b> Stars`);
+    if (order.telegramPaymentChargeId) {
+      lines.push(`🆔 <code>${escapeHtml(order.telegramPaymentChargeId)}</code>`);
+    }
+  }
+  lines.push("");
+  if (pkg?.tier === "supporter") {
+    lines.push("☕ Your <b>Supporter</b> badge is now permanent.");
+  } else if (pkg?.days) {
+    const premium = status?.premium;
+    if (premium?.expiresAt) {
+      lines.push(`💎 <b>Premium</b> is active until ${formatDate(premium.expiresAt)} (${premiumRemaining(premium.expiresAt, now)}).`);
+    } else {
+      lines.push(`💎 <b>Premium</b> is active for ${pkg.days} days.`);
+    }
+  }
+  lines.push("", "Check <code>/status</code> anytime. Questions? <code>/paysupport</code>.");
+  return lines.join("\n");
+}
+
+export function formatTerms() {
+  return [
+    "📜 <b>Terms — Telegram Stars purchases</b>",
+    "",
+    "• <b>Digital goods.</b> Supporter badge and Premium time are digital perks delivered inside this bot only. Nothing is shipped, and no website account is linked yet.",
+    "• <b>Payment.</b> Payments are processed by Telegram using Telegram Stars (XTR). The bot never sees your card or wallet details.",
+    "• <b>Telegram support.</b> Telegram's support team cannot help with purchases made in this bot. Contact the bot owner via <code>/paysupport</code> instead.",
+    "• <b>Premium time.</b> Premium packages add their days on top of any time you already have. Supporter is a one-time, permanent badge.",
+    "• <b>Refunds.</b> Request a refund through <code>/paysupport</code>. An approved refund returns the Stars and removes or shortens the matching perk.",
+    "• <b>Content.</b> The bot is for adults 18+ only. Purchases do not unlock any content outside this bot.",
+  ].join("\n");
+}
+
+export function formatPaySupport({ supportUsername } = {}) {
+  const handle = String(supportUsername ?? "").trim().replace(/^@+/, "");
+  const lines = [
+    "🆘 <b>Payment support</b>",
+    "",
+    "Need help with a purchase, a missing badge, or a refund?",
+  ];
+  if (handle) {
+    lines.push(`Contact the bot owner: @${escapeHtml(handle)}`);
+  } else {
+    lines.push("Contact the bot owner to resolve it — the owner will follow up in this chat.");
+  }
+  lines.push(
+    "",
+    "Have your Telegram payment charge id ready — it is shown on your receipt and in <code>/status</code>.",
+    "• Payments are in Telegram Stars and are processed by Telegram.",
+    "• Telegram support cannot help with purchases made in this bot.",
+    "• Refunds are handled here through the bot owner.",
+  );
+  return lines.join("\n");
+}
+
+export function formatPaymentFailed(reason) {
+  return [
+    "⚠️ <b>Payment could not be completed</b>",
+    "",
+    escapeHtml(reason ?? "Something went wrong while processing the payment."),
+    "",
+    "If Stars were deducted, contact <code>/paysupport</code> with your charge id.",
+  ].join("\n");
+}
+
+export function formatAdminOnly() {
+  return "🔒 This command is for the bot owner only.";
+}
+
+export function formatStats(stats) {
+  const lines = [
+    "📊 <b>Payment stats</b>",
+    "",
+    `✅ Paid transactions: <b>${Number(stats?.paidCount ?? 0)}</b>`,
+    `⭐ Total Stars: <b>${Number(stats?.totalStars ?? 0)}</b>`,
+    `↩️ Refunds: <b>${Number(stats?.refundCount ?? 0)}</b> (${Number(stats?.refundStars ?? 0)} ⭐)`,
+    `⏳ Pending orders: <b>${Number(stats?.pendingCount ?? 0)}</b>`,
+  ];
+  const entries = Object.entries(stats?.byPackage ?? {});
+  if (entries.length) {
+    lines.push("", "<b>Per package</b>");
+    for (const [id, entry] of entries) {
+      lines.push(
+        `• ${escapeHtml(id)}: ${Number(entry.count ?? 0)} paid · ${Number(entry.stars ?? 0)} ⭐ · ${Number(entry.refundCount ?? 0)} refunded`,
+      );
+    }
+  }
+  return lines.join("\n");
+}
+
+export function formatRefundResult({ order, effect, duplicate = false, package: pkg } = {}) {
+  const title = pkg ? pkg.title : order?.packageId ?? "package";
+  const lines = [
+    duplicate ? "↩️ <b>Refund already recorded</b>" : "↩️ <b>Refund issued</b>",
+    "",
+    `👤 User: <code>${escapeHtml(order?.userId ?? "")}</code>`,
+    `📦 ${escapeHtml(title)} · ${Number(order?.stars ?? 0)} ⭐`,
+    `🆔 <code>${escapeHtml(order?.telegramPaymentChargeId ?? "")}</code>`,
+  ];
+  if (effect === "shortened") lines.push("💎 Premium time was reduced by the package duration.");
+  else if (effect === "revoked") lines.push("🚫 The matching perk was revoked.");
+  else if (effect === "none") lines.push("ℹ️ No entitlement change was needed.");
   return lines.join("\n");
 }

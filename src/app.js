@@ -16,15 +16,25 @@ import {
   emptyKeyboard,
   formatAgeDeclined,
   formatAgeGate,
+  formatAdminOnly,
   formatEmptyCatalog,
   formatHelp,
   formatMenu,
   formatNotFound,
+  formatPaySupport,
+  formatPaymentFailed,
   formatPreviewCaption,
+  formatReceipt,
+  formatRefundResult,
+  formatStats,
+  formatStatus,
+  formatStoreMenu,
+  formatTerms,
   formatUnavailable,
   formatWelcome,
   formatWorkDetail,
   mainMenuKeyboard,
+  storeKeyboard,
   renderCollection,
   renderCollections,
   renderCreators,
@@ -36,6 +46,20 @@ import {
   webUrl,
   workCover,
 } from "./format.js";
+import { openLedger } from "./ledger.js";
+import {
+  PACKAGE_LIST,
+  applyRefund,
+  createOrder,
+  failureMessage,
+  getPackage,
+  handlePreCheckoutQuery,
+  invoiceForOrder,
+  isAdminUser,
+  planRefund,
+  processSuccessfulPayment,
+  supportUsername,
+} from "./payments.js";
 
 const token = process.env.TELEGRAM_BOT_TOKEN;
 const apiBase = (process.env.COSWAIFUS_API_BASE ?? "http://127.0.0.1:5173").replace(/\/+$/, "");
@@ -59,6 +83,18 @@ const ageVerified = new Set();
 const sessions = new Map();
 
 const bot = new Bot(token);
+const ledger = openLedger();
+
+function statusFor(userId, now = Date.now()) {
+  return ledger.getUserStatus(userId, now);
+}
+
+function storeScreen(userId, now = Date.now()) {
+  return {
+    text: formatStoreMenu({ packages: PACKAGE_LIST, status: statusFor(userId, now), now }),
+    reply_markup: storeKeyboard(PACKAGE_LIST),
+  };
+}
 
 function chatIdOf(ctx) {
   return ctx.chat?.id ?? ctx.callbackQuery?.message?.chat?.id ?? null;
@@ -472,6 +508,61 @@ async function handleCallback(ctx) {
     return;
   }
 
+  if (data === "act:store") {
+    if (!(await requireAge(ctx, chatId))) return;
+    await ctx.answerCallbackQuery();
+    await showScreen(ctx, storeScreen(ctx.from?.id ?? chatId));
+    return;
+  }
+
+  if (data === "act:terms") {
+    if (!(await requireAge(ctx, chatId))) return;
+    await ctx.answerCallbackQuery();
+    await showScreen(ctx, {
+      text: formatTerms(),
+      reply_markup: storeKeyboard(PACKAGE_LIST),
+    });
+    return;
+  }
+
+  if (data === "act:support") {
+    if (!(await requireAge(ctx, chatId))) return;
+    await ctx.answerCallbackQuery();
+    await showScreen(ctx, {
+      text: formatPaySupport({ supportUsername: supportUsername() }),
+      reply_markup: mainMenuKeyboard(),
+    });
+    return;
+  }
+
+  if (data.startsWith("pay:")) {
+    if (!(await requireAge(ctx, chatId))) return;
+    const packageId = data.slice("pay:".length);
+    const pkg = getPackage(packageId);
+    if (!pkg) {
+      await ctx.answerCallbackQuery("That package is no longer available.");
+      await showScreen(ctx, storeScreen(ctx.from?.id ?? chatId));
+      return;
+    }
+    const userId = ctx.from?.id;
+    if (!userId) {
+      await ctx.answerCallbackQuery("Could not identify your account.");
+      return;
+    }
+    await ctx.answerCallbackQuery(`Opening invoice for ${pkg.title}…`);
+    try {
+      const order = createOrder(ledger, { userId, chatId, packageId: pkg.id });
+      const invoice = invoiceForOrder(order);
+      await ctx.api.sendInvoice(chatId, invoice.title, invoice.description, invoice.payload, invoice.currency, invoice.prices, {
+        start_parameter: invoice.start_parameter,
+      });
+    } catch (error) {
+      console.error("invoice failed:", safeError(error));
+      await ctx.reply(formatPaymentFailed(failureMessage("invoice_failed")), { parse_mode: "HTML" });
+    }
+    return;
+  }
+
   if (data === "back") {
     if (!(await requireAge(ctx, chatId))) return;
     await ctx.answerCallbackQuery();
@@ -678,6 +769,146 @@ bot.command("creators", (ctx) =>
   }),
 );
 
+bot.command(["premium", "store"], (ctx) =>
+  runGuarded(ctx, async () => {
+    const rendered = storeScreen(ctx.from?.id ?? ctx.chat.id);
+    await ctx.reply(rendered.text, { parse_mode: "HTML", reply_markup: rendered.reply_markup });
+  }),
+);
+
+bot.command(["status", "mystatus"], (ctx) =>
+  runGuarded(ctx, async () => {
+    const userId = ctx.from?.id ?? ctx.chat.id;
+    const now = Date.now();
+    await ctx.reply(formatStatus({ status: statusFor(userId, now), now }), {
+      parse_mode: "HTML",
+      reply_markup: mainMenuKeyboard(),
+    });
+  }),
+);
+
+bot.command("terms", async (ctx) => {
+  await ctx.reply(formatTerms(), { parse_mode: "HTML", reply_markup: storeKeyboard(PACKAGE_LIST) });
+});
+
+bot.command(["paysupport", "support"], async (ctx) => {
+  await ctx.reply(formatPaySupport({ supportUsername: supportUsername() }), {
+    parse_mode: "HTML",
+    reply_markup: mainMenuKeyboard(),
+  });
+});
+
+bot.command("paystats", async (ctx) => {
+  if (!isAdminUser(ctx.from?.id)) {
+    await ctx.reply(formatAdminOnly());
+    return;
+  }
+  try {
+    ledger.expirePendingOrders(Date.now());
+    await ctx.reply(formatStats(ledger.getStats()), { parse_mode: "HTML" });
+  } catch (error) {
+    console.error("paystats failed:", safeError(error));
+    await ctx.reply("Could not read payment stats right now.");
+  }
+});
+
+bot.command("refund", async (ctx) => {
+  if (!isAdminUser(ctx.from?.id)) {
+    await ctx.reply(formatAdminOnly());
+    return;
+  }
+  const chargeId = (ctx.message?.text ?? "").split(/\s+/).slice(1).join(" ").trim();
+  try {
+    const plan = planRefund({ ledger, chargeId });
+    if (!plan.ok) {
+      await ctx.reply(`⚠️ ${plan.message}`);
+      return;
+    }
+    if (plan.duplicate) {
+      await ctx.reply(formatRefundResult({ ...plan, duplicate: true }), { parse_mode: "HTML" });
+      return;
+    }
+
+    let alreadyRefunded = false;
+    try {
+      await ctx.api.refundStarPayment(plan.order.userId, chargeId);
+    } catch (error) {
+      const message = safeError(error);
+      if (/CHARGE_ALREADY_REFUNDED|already refunded/i.test(message)) {
+        alreadyRefunded = true;
+      } else {
+        console.error("refund failed:", message);
+        await ctx.reply(`❌ Telegram refused the refund: ${message}`);
+        return;
+      }
+    }
+
+    const applied = applyRefund({ ledger, order: plan.order, now: Date.now() });
+    await ctx.reply(
+      formatRefundResult({ order: applied.order, package: plan.package, effect: applied.effect, duplicate: applied.duplicate }),
+      { parse_mode: "HTML" },
+    );
+    if (!alreadyRefunded) {
+      await ctx.api
+        .sendMessage(
+          applied.order.userId,
+          `↩️ Your refund for <b>${plan.package.title}</b> (${applied.order.stars} ⭐) was issued. The matching perk was adjusted.`,
+          { parse_mode: "HTML" },
+        )
+        .catch(() => {});
+    }
+  } catch (error) {
+    console.error("refund failed:", safeError(error));
+    await ctx.reply("Refund failed while updating the ledger. Check /paystats and try again.");
+  }
+});
+
+bot.on("pre_checkout_query", async (ctx) => {
+  const query = ctx.preCheckoutQuery;
+  try {
+    const result = handlePreCheckoutQuery({ ledger, query, now: Date.now() });
+    if (result.ok) {
+      await ctx.answerPreCheckoutQuery(true);
+    } else {
+      await ctx.answerPreCheckoutQuery(false, { error_message: result.errorMessage });
+    }
+  } catch (error) {
+    console.error("pre-checkout failed:", safeError(error));
+    await ctx
+      .answerPreCheckoutQuery(false, { error_message: "Something went wrong while checking this order. Please try again from /premium." })
+      .catch(() => {});
+  }
+});
+
+bot.on("message:successful_payment", async (ctx) => {
+  const payment = ctx.message?.successful_payment;
+  const userId = ctx.from?.id ?? ctx.chat.id;
+  try {
+    const result = processSuccessfulPayment({ ledger, payment, fromUserId: userId, now: Date.now() });
+    if (!result.ok) {
+      console.error("successful_payment rejected:", result.code);
+      await ctx.reply(
+        formatPaymentFailed(`${result.message}${payment?.telegram_payment_charge_id ? ` Charge id: ${payment.telegram_payment_charge_id}.` : ""}`),
+        { parse_mode: "HTML" },
+      );
+      return;
+    }
+    await ctx.reply(
+      formatReceipt({
+        order: result.order,
+        package: result.package,
+        status: result.status,
+        now: Date.now(),
+        duplicate: result.duplicate,
+      }),
+      { parse_mode: "HTML", reply_markup: mainMenuKeyboard() },
+    );
+  } catch (error) {
+    console.error("successful_payment failed:", safeError(error));
+    await ctx.reply(formatPaymentFailed(failureMessage("internal_error")), { parse_mode: "HTML" });
+  }
+});
+
 bot.on("message", async (ctx) => {
   const text = ctx.message?.text ?? "";
   if (!text) return;
@@ -706,4 +937,4 @@ bot.catch((error, ctx) => {
   ctx.reply("Something went wrong. Please try again.").catch(() => {});
 });
 
-export { bot, ageVerified, sessions };
+export { bot, ageVerified, sessions, ledger };
