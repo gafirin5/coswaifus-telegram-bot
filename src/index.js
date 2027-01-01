@@ -1,4 +1,8 @@
-import { bot } from "./app.js";
+import { bot, ledger } from "./app.js";
+import { formatReceipt, mainMenuKeyboard } from "./format.js";
+import { createIpnServer, loadNowPaymentsConfig } from "./nowpayments.js";
+
+let ipnServer = null;
 
 try {
   const me = await bot.api.getMe();
@@ -18,6 +22,38 @@ try {
     { command: "paysupport", description: "Payment and refund support" },
     { command: "help", description: "Show commands" },
   ]);
+  const ipnConfig = loadNowPaymentsConfig();
+  if (ipnConfig.apiKey && ipnConfig.ipnSecret) {
+    ipnServer = createIpnServer({
+      ledger,
+      config: ipnConfig,
+      onOrderPaid: async (result) => {
+        const order = result?.order;
+        if (!order) return;
+        const chatId = order.chatId ?? order.userId;
+        if (!chatId) return;
+        const now = Date.now();
+        await bot.api.sendMessage(
+          chatId,
+          formatReceipt({
+            order,
+            package: result.package,
+            status: ledger.getUserStatus(order.userId, now),
+            now,
+          }),
+          { parse_mode: "HTML", reply_markup: mainMenuKeyboard() },
+        );
+      },
+    });
+    ipnServer.on("error", (error) => {
+      console.error("NOWPayments IPN server error:", error?.message ?? String(error));
+    });
+    ipnServer.listen(ipnConfig.ipnPort, () => {
+      console.log(`NOWPayments IPN listening on ${ipnConfig.ipnPath} (port ${ipnConfig.ipnPort})`);
+    });
+  } else {
+    console.log("NOWPayments IPN listener not started (set NOWPAYMENTS_API_KEY and NOWPAYMENTS_IPN_SECRET)");
+  }
   console.log(`Coswaifus Telegram bot @${me.username} listening`);
   await bot.start({ allowedUpdates: ["message", "callback_query", "pre_checkout_query"] });
 } catch (error) {
@@ -29,6 +65,13 @@ for (const signal of ["SIGINT", "SIGTERM"]) {
   process.once(signal, () => {
     console.log(`${signal} received, stopping`);
     bot.stop();
+    if (ipnServer) {
+      try {
+        ipnServer.close();
+      } catch {
+        /* ignore */
+      }
+    }
     process.exit(0);
   });
 }

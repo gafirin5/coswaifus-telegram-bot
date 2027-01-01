@@ -42,15 +42,58 @@ export const PACKAGES = Object.freeze({
 
 export const PACKAGE_LIST = Object.freeze(Object.values(PACKAGES));
 
+export const CRYPTO_PACKAGES = Object.freeze({
+  premium_30: Object.freeze({
+    id: "premium_30",
+    tier: "premium",
+    emoji: "💎",
+    name: "Premium 1 month (30 days)",
+    title: "💎 Premium 1 month (30 days)",
+    cryptoLabel: "1 month",
+    days: 30,
+    summary: "30 days of Premium · stacks with remaining time",
+    invoiceText: "💎 Premium for 30 days: badge, active time and /status perks in this bot.",
+  }),
+  premium_60: Object.freeze({
+    id: "premium_60",
+    tier: "premium",
+    emoji: "💎",
+    name: "Premium 2 months (60 days)",
+    title: "💎 Premium 2 months (60 days)",
+    cryptoLabel: "2 months",
+    days: 60,
+    summary: "60 days of Premium · stacks with remaining time",
+    invoiceText: "💎 Premium for 60 days: badge, active time and /status perks in this bot.",
+  }),
+});
+
+export const CRYPTO_PACKAGE_LIST = Object.freeze(Object.values(CRYPTO_PACKAGES));
+
 export function getPackage(id) {
-  return PACKAGES[String(id ?? "")] ?? null;
+  const key = String(id ?? "");
+  return PACKAGES[key] ?? CRYPTO_PACKAGES[key] ?? null;
+}
+
+export function getCryptoPackage(id) {
+  return CRYPTO_PACKAGES[String(id ?? "")] ?? null;
 }
 
 export function createPayload(packageId, bytes = 12) {
   return `csw_${packageId}_${randomBytes(bytes).toString("hex")}`;
 }
 
-export function createOrder(ledger, { userId, chatId = null, packageId, now = Date.now(), ttlMs = ORDER_TTL_MS }) {
+export function createOrder(
+  ledger,
+  {
+    userId,
+    chatId = null,
+    packageId,
+    method = "stars",
+    stars = null,
+    now = Date.now(),
+    ttlMs = ORDER_TTL_MS,
+  },
+) {
   const pkg = getPackage(packageId);
   if (!pkg) throw new Error(`unknown package: ${packageId}`);
   if (userId === null || userId === undefined) throw new Error("userId is required");
@@ -58,8 +101,9 @@ export function createOrder(ledger, { userId, chatId = null, packageId, now = Da
     userId,
     chatId,
     packageId: pkg.id,
-    stars: pkg.stars,
+    stars: stars === null || stars === undefined ? pkg.stars ?? 0 : Number(stars),
     payload: createPayload(pkg.id),
+    method,
     ttlMs,
     now,
   });
@@ -107,6 +151,8 @@ export const PAYMENT_FAILURES = Object.freeze({
   internal_error: "Something went wrong while recording your payment. Contact /paysupport with your charge id.",
   not_found: "No paid order matches that Telegram payment charge id.",
   missing_charge_id_input: "Provide a Telegram payment charge id: /refund <charge_id>.",
+  crypto_refund_unsupported:
+    "Crypto orders are refunded from the NOWPayments dashboard. /refund supports Telegram Stars charge ids only.",
   admin_only: "This command is for the bot owner only.",
 });
 
@@ -247,6 +293,17 @@ export function planRefund({ ledger, chargeId }) {
   }
   const order = ledger.getOrderByChargeId(charge);
   if (!order || order.status !== "paid") {
+    const cryptoOrder =
+      ledger.getOrderByPaymentId(charge) ??
+      ledger.getOrderByInvoiceId(charge) ??
+      ledger.getOrderByPayload(charge);
+    if (cryptoOrder && cryptoOrder.method === "crypto") {
+      return {
+        ok: false,
+        code: "crypto_refund_unsupported",
+        message: failureMessage("crypto_refund_unsupported"),
+      };
+    }
     return { ok: false, code: "not_found", message: failureMessage("not_found") };
   }
   const pkg = getPackage(order.packageId);

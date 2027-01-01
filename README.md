@@ -16,6 +16,7 @@ does not use admin credentials.
 - Work details with stats, tags, website link, related collection and cover preview
 - Friendly fallbacks for empty catalogs, missing results and unavailable API
 - Telegram Stars payments: Supporter badge and stacked Premium time (perks in the bot only)
+- NOWPayments crypto checkout alongside Stars: Premium 1 month (30 days) and 2 months (60 days) (hosted invoice, IPN webhook, status fallback)
 
 ## Requirements
 
@@ -35,6 +36,15 @@ CATALOG_TTL_MS=60000
 ADMIN_TELEGRAM_IDS=
 SUPPORT_USERNAME=
 PAYMENTS_DB_PATH=data/payments.db
+
+NOWPAYMENTS_API_KEY=
+NOWPAYMENTS_IPN_SECRET=
+NOWPAYMENTS_API_BASE=https://api.nowpayments.io/v1
+NOWPAYMENTS_IPN_URL=
+NOWPAYMENTS_IPN_PORT=5288
+NOWPAYMENTS_IPN_PATH=/nowpayments/ipn
+NOWPAYMENTS_PRICE_PREMIUM_30=5.00
+NOWPAYMENTS_PRICE_PREMIUM_60=9.00
 ```
 
 - `TELEGRAM_BOT_TOKEN` — bot token. Keep this file private (`chmod 600 .env`).
@@ -49,8 +59,25 @@ PAYMENTS_DB_PATH=data/payments.db
   says to contact the bot owner without inventing a handle.
 - `PAYMENTS_DB_PATH` — SQLite ledger path (default `data/payments.db`). The `data/` folder
   is created automatically and is git-ignored; never commit the database.
+- `NOWPAYMENTS_API_KEY` — NOWPayments API key from the owner's NOWPayments account. When
+  empty, crypto checkout is disabled and the bot shows a friendly message instead of
+  creating an invoice. Never commit a real key.
+- `NOWPAYMENTS_IPN_SECRET` — IPN secret from NOWPayments Store Settings, used to verify the
+  `x-nowpayments-sig` HMAC-SHA512 signature. Never commit a real secret.
+- `NOWPAYMENTS_API_BASE` — NOWPayments API base, default
+  `https://api.nowpayments.io/v1`. Use `https://api-sandbox.nowpayments.io/v1` for sandbox.
+- `NOWPAYMENTS_IPN_URL` — public HTTPS callback URL that NOWPayments will POST IPN events to,
+  for example `https://bot.example.com/nowpayments/ipn`. It must route to the bot's IPN
+  listener (`NOWPAYMENTS_IPN_PORT` / `NOWPAYMENTS_IPN_PATH`).
+- `NOWPAYMENTS_IPN_PORT` — local HTTP listener port for IPN callbacks (default `5288`).
+- `NOWPAYMENTS_IPN_PATH` — local listener path (default `/nowpayments/ipn`).
+- `NOWPAYMENTS_PRICE_PREMIUM_30`, `NOWPAYMENTS_PRICE_PREMIUM_60` — USD prices for the two
+  crypto Premium packages. Defaults are `$5.00` for 1 month (30 days) and `$9.00` for
+  2 months (60 days); change them in `.env` when final prices are confirmed.
+- Optional `NOWPAYMENTS_SUCCESS_URL` / `NOWPAYMENTS_CANCEL_URL` — redirect targets after the
+  hosted invoice. They default to `COSWAIFUS_PUBLIC_URL`, then `https://t.me`.
 
-The bot never logs the token.
+The bot never logs the bot token, NOWPayments API key or IPN secret.
 
 ## Run
 
@@ -126,9 +153,11 @@ not part of this change. Premium days stack on top of remaining time; Supporter 
   `refundStarPayment`, marks the refund and shortens/revokes the matching perk. Refunds are
   idempotent.
 
-Orders expire after 15 minutes. Pending, paid, cancelled and expired orders plus
-entitlements and refunds are stored in the SQLite ledger (`src/ledger.js`). Keep
-`PAYMENTS_DB_PATH` on persistent storage and back it up.
+Telegram Stars orders expire after 15 minutes. Pending, paid, cancelled and expired stars
+orders plus crypto orders, entitlements and refunds are stored in the SQLite ledger
+(`src/ledger.js`). Crypto orders stay pending until NOWPayments reports a final status via
+IPN or `/status` reconciliation. Keep `PAYMENTS_DB_PATH` on persistent storage and back it
+up.
 
 ### Testing
 
@@ -139,7 +168,10 @@ npm run check     # syntax checks
 
 The automated tests cover invoice parameters, payload uniqueness, pre-checkout approve and
 reject cases, idempotent `successful_payment`, Premium stacking, permanent Supporter,
-refunds, the admin guard and stats.
+refunds, the admin guard and stats. NOWPayments tests mock provider HTTP calls and IPN
+requests, and cover invoice creation, disabled-config messaging, IPN signature verification,
+idempotent finished events, failed/expired/refunded/partially-paid statuses, status
+reconciliation, the HTTP IPN listener and migration of existing Stars databases.
 
 For real Stars testing:
 
@@ -155,6 +187,79 @@ For real Stars testing:
 Telegram Stars earned by a bot are not paid out as cash directly. The usual path is: bot
 balance → withdraw to Fragment → TON wallet → sell TON on an Indonesian exchange → rupiah.
 Check current Telegram, Fragment and exchange requirements before relying on this.
+
+## NOWPayments crypto payments
+
+Crypto payments are a second payment method alongside Telegram Stars. Both use the same
+SQLite ledger and entitlement code, so a paid crypto order unlocks the same Premium
+entitlement as Stars. Crypto checkout offers two Premium packages only:
+
+| Crypto package | Duration | Default USD price | Entitlement |
+| --- | --- | --- | --- |
+| `premium_30` | 1 month (30 days) | `$5.00` (`NOWPAYMENTS_PRICE_PREMIUM_30`) | Same Premium entitlement as Stars `premium_30` |
+| `premium_60` | 2 months (60 days) | `$9.00` (`NOWPAYMENTS_PRICE_PREMIUM_60`) | Same Premium entitlement as Stars `premium_30`/`premium_90` paths |
+
+Crypto does not sell the permanent Supporter badge, and the existing Telegram Stars packages
+(`supporter`, `premium_30`, `premium_90`) stay unchanged.
+
+### Setup
+
+1. Create a NOWPayments account, set your payout wallet, and generate an API key.
+2. Generate an IPN secret in NOWPayments Store Settings. Save it immediately; it may only be
+   shown in full once.
+3. Put `NOWPAYMENTS_API_KEY` and `NOWPAYMENTS_IPN_SECRET` in the local `.env` only. The owner
+   must supply both values; no real keys are stored in the repository.
+4. Expose the IPN listener on a public HTTPS URL. The bot starts a small `node:http` listener
+   on `NOWPAYMENTS_IPN_PORT` at `NOWPAYMENTS_IPN_PATH` when both the API key and IPN secret
+   are set. Put `NOWPAYMENTS_IPN_URL` in `.env` with that public URL (for example behind a
+   reverse proxy) and restart the bot. The callback URL is sent with every invoice as
+   `ipn_callback_url`.
+5. Check the USD prices in `NOWPAYMENTS_PRICE_*`. The defaults are placeholders the owner can
+   change without touching code: `premium_30=5.00` (1 month / 30 days) and
+   `premium_60=9.00` (2 months / 60 days).
+6. For sandbox testing, set `NOWPAYMENTS_API_BASE=https://api-sandbox.nowpayments.io/v1` and
+   use sandbox keys/secrets.
+
+### How it works
+
+- `/premium` (alias `/store`, menu button ⭐ Premium) keeps the Telegram Stars packages
+  unchanged and adds a Crypto section with the two Premium packages (1 month / 30 days and
+  2 months / 60 days), each with a button such as
+  `Pay with crypto (NOWPayments) · 1 month · $5.00`. Age confirmation (18+) is required
+  first. Crypto orders grant Premium time only (never the Supporter badge).
+- Tapping a crypto button creates a pending `method = 'crypto'` order in SQLite and calls
+  `POST {NOWPAYMENTS_API_BASE}/invoice` with `x-api-key` and JSON body containing
+  `price_amount`, `price_currency: "usd"`, `order_id`, `order_description`,
+  `ipn_callback_url`, `success_url` and `cancel_url`.
+- The bot replies with the package, USD price, order id and an inline URL button
+  `Pay with crypto ↗` pointing to the hosted `invoice_url`. The bot never collects card or
+  wallet details; NOWPayments' hosted page handles wallet selection and payment.
+- Missing `NOWPAYMENTS_API_KEY` disables crypto checkout gracefully. Provider errors cancel
+  the pending order and show a friendly failure message.
+- IPN callbacks are received at `NOWPAYMENTS_IPN_PATH` on `NOWPAYMENTS_IPN_PORT`. The raw JSON
+  body is parsed, keys are sorted recursively and stringified with `JSON.stringify`, then
+  HMAC-SHA512 is computed with `NOWPAYMENTS_IPN_SECRET` and compared to
+  `x-nowpayments-sig`. Invalid or missing signatures are rejected with HTTP 403.
+- On a valid IPN, the order is located by `order_id` (or `invoice_id` / `payment_id`).
+  `finished` and `confirmed` mark the order paid and grant the same entitlement as Stars
+  (idempotent on repeated events). `failed`, `expired` and `refunded` mark the order without
+  granting access; a refunded event for an already-paid order also adjusts the perk.
+  `partially_paid` and in-progress statuses keep the order pending and record
+  `provider_status` / `actually_paid`. Valid events return HTTP 200 quickly.
+- `/status` (alias `/mystatus`) also acts as a fallback: for each pending crypto order it
+  re-queries `GET {NOWPAYMENTS_API_BASE}/payment/{payment_id}` or
+  `GET {NOWPAYMENTS_API_BASE}/invoice/{invoice_id}` with `x-api-key` and reconciles missed
+  IPNs. Errors keep the order pending and never block the status reply.
+- Admin `/paystats` keeps Telegram Stars totals separate and shows a
+  `₿ Crypto (NOWPayments)` section with paid/pending counts and USD volume.
+- Admin `/refund <charge_id>` remains Telegram Stars-only. Crypto refunds are done in the
+  NOWPayments dashboard; `/refund` on a crypto order/payment id explains this instead of
+  calling Telegram.
+
+Crypto order fields (`method`, `invoice_id`, `payment_id`, `pay_currency`, `actually_paid`,
+`provider_status`, `price_amount`, `price_currency`, timestamps and statuses) are stored in
+the same `orders` table. Existing databases are migrated automatically on startup and
+existing Stars orders keep working. Keep `PAYMENTS_DB_PATH` backed up.
 
 ## Scope
 
